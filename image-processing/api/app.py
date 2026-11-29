@@ -73,6 +73,7 @@ def require_service_api_key():
 
 
 # ─── Health Check ─────────────────────────────────────────────────────────────
+@app.route('/', methods=['GET'])
 @app.route('/health', methods=['GET'])
 def health():
     requires_key = os.environ.get('REQUIRE_SERVICE_API_KEY', '').lower() == 'true'
