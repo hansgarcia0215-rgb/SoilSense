@@ -20,7 +20,6 @@
  *   the error is caught and a clear message returned to the user.
  */
 
-const axios  = require('axios');
 const { v4: uuidv4 } = require('uuid');
 const { db } = require('../firebase/admin');
 const { generateAssessmentId } = require('../utils/assessmentId');
@@ -32,25 +31,13 @@ const {
 } = require('../utils/assessmentImage');
 const { MUNICIPALITY, PROVINCE, REGION, isWithinRoxas } = require('../utils/roxasConfig');
 
-const isProduction = process.env.NODE_ENV === 'production';
-const serviceUrl = (key, productionUrl, localUrl) => {
-  const configuredUrl = process.env[key]?.trim().replace(/\/+$/, '');
-  if (configuredUrl && !(isProduction && /localhost|127\.0\.0\.1/.test(configuredUrl))) {
-    return configuredUrl;
-  }
-  return isProduction ? productionUrl : localUrl;
-};
-const IMAGE_PROCESSING_URL = serviceUrl(
-  'IMAGE_PROCESSING_URL',
-  'https://soilsense-image-processing.onrender.com',
-  'http://localhost:5001'
-);
-const FUZZY_ENGINE_URL = serviceUrl(
-  'FUZZY_ENGINE_URL',
-  'https://soilsense-fuzzy-engine.onrender.com',
-  'http://localhost:5002'
-);
-const SERVICE_API_KEY      = process.env.SERVICE_API_KEY;
+const {
+  IMAGE_PROCESSING_URL,
+  FUZZY_ENGINE_URL,
+  serviceHeaders,
+  warmUpServices,
+  postWithColdStartRetry,
+} = require('../config/services');
 
 /**
  * Run the full assessment pipeline.
@@ -78,6 +65,10 @@ async function runAssessment(params) {
     deviceId, barangay, notes,
   } = params;
 
+  // Wake both Python services in parallel right away (no-op if already warm),
+  // so the fuzzy engine boots while the image is still being analyzed.
+  warmUpServices();
+
   // ── Step 1: Compress photo for Firestore ──────────────────────────────────
   const imageId = uuidv4();
   let compressedImage;
@@ -103,21 +94,22 @@ async function runAssessment(params) {
   };
 
   try {
-    // Build FormData with the image buffer
+    // Build a fresh FormData per attempt (streams can't be re-sent on retry)
     const FormData = require('form-data');
-    const form = new FormData();
-    form.append('image', imageBuffer, {
-      filename:    `soil.${mimetype.split('/')[1] || 'jpg'}`,
-      contentType: mimetype,
-    });
+    const buildForm = () => {
+      const form = new FormData();
+      form.append('image', imageBuffer, {
+        filename:    `soil.${mimetype.split('/')[1] || 'jpg'}`,
+        contentType: mimetype,
+      });
+      return form;
+    };
 
-    const imgRes = await axios.post(`${IMAGE_PROCESSING_URL}/analyze`, form, {
-      headers: {
-        ...form.getHeaders(),
-        ...(SERVICE_API_KEY ? { 'X-Service-Api-Key': SERVICE_API_KEY } : {}),
-      },
-      timeout: 30000,
-    });
+    // Long timeout + retries cover a Render free-tier cold start (30–90s)
+    const imgRes = await postWithColdStartRetry(`${IMAGE_PROCESSING_URL}/analyze`, buildForm, {
+      headers: serviceHeaders(),
+      timeout: 75000,
+    }, { retries: 1, label: 'image-processing' });
 
     if (!imgRes.data.success) {
       throw new Error(imgRes.data.message || 'Image service returned an unsuccessful response.');
@@ -181,10 +173,10 @@ async function runAssessment(params) {
       rules,
     };
 
-    const fuzzyRes = await axios.post(`${FUZZY_ENGINE_URL}/infer`, fuzzyPayload, {
-      headers: SERVICE_API_KEY ? { 'X-Service-Api-Key': SERVICE_API_KEY } : {},
-      timeout: 20000,
-    });
+    const fuzzyRes = await postWithColdStartRetry(`${FUZZY_ENGINE_URL}/infer`, fuzzyPayload, {
+      headers: serviceHeaders(),
+      timeout: 60000,
+    }, { retries: 1, label: 'fuzzy-engine' });
 
     if (!fuzzyRes.data.success) {
       throw new Error(fuzzyRes.data.message || 'Fuzzy service returned an unsuccessful response.');

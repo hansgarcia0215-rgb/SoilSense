@@ -40,25 +40,12 @@ const { errorHandler }  = require('./utils/errorHandler');
 const app = express();
 app.set('trust proxy', 1);
 
-const isProduction = process.env.NODE_ENV === 'production';
-const serviceUrl = (key, productionUrl, localUrl) => {
-  const configuredUrl = process.env[key]?.trim().replace(/\/+$/, '');
-  if (configuredUrl && !(isProduction && /localhost|127\.0\.0\.1/.test(configuredUrl))) {
-    return configuredUrl;
-  }
-  return isProduction ? productionUrl : localUrl;
-};
-const IMAGE_PROCESSING_URL = serviceUrl(
-  'IMAGE_PROCESSING_URL',
-  'https://soilsense-image-processing.onrender.com',
-  'http://localhost:5001'
-);
-const FUZZY_ENGINE_URL = serviceUrl(
-  'FUZZY_ENGINE_URL',
-  'https://soilsense-fuzzy-engine.onrender.com',
-  'http://localhost:5002'
-);
-const SERVICE_API_KEY = process.env.SERVICE_API_KEY;
+const {
+  IMAGE_PROCESSING_URL,
+  FUZZY_ENGINE_URL,
+  SERVICE_API_KEY,
+  warmUpServices,
+} = require('./config/services');
 
 // ─── Security Headers ─────────────────────────────────────────
 // Helmet adds important HTTP security headers automatically
@@ -141,6 +128,15 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+// ─── Services Warm-up ─────────────────────────────────────────
+// Called by the frontend as soon as the app opens. Responds immediately
+// and wakes the sleeping Render services in the background, so they are
+// ready by the time the user submits an assessment.
+app.get('/api/health/warmup', (req, res) => {
+  warmUpServices();
+  res.status(202).json({ success: true, status: 'warming' });
+});
+
 // ─── Services Health Check ────────────────────────────────────
 // Checks if the Python microservices (image processing + fuzzy engine) are reachable
 app.get('/api/health/services', async (req, res) => {
@@ -148,7 +144,7 @@ app.get('/api/health/services', async (req, res) => {
   const check = async (url, name, expectedService) => {
     try {
       const response = await axios.get(`${url}/ready`, {
-        timeout: 60000,
+        timeout: 90000,
         headers: SERVICE_API_KEY ? { 'X-Service-Api-Key': SERVICE_API_KEY } : {},
       });
       const service = response.data?.service;

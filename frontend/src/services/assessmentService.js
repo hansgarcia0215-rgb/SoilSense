@@ -40,7 +40,7 @@ const assessmentService = {
 
     const res = await api.post('/assessments/analyze', form, {
       headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 120000,  // 2-minute timeout for full cloud processing
+      timeout: 180000,  // 3 minutes — covers a cold start of the cloud services
     });
     return res.data;
   },

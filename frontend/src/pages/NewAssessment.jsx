@@ -37,14 +37,20 @@ export default function NewAssessment() {
   const [manualMoisture, setManualMoisture] = useState('');
   const [manualTemperature, setManualTemperature] = useState('');
   const [serviceHealth, setServiceHealth] = useState(null);
+  const [checkingServices, setCheckingServices] = useState(true);
 
   const geo    = useGeolocation();
   const sensor = useSensorPolling(deviceId, true);
 
   useEffect(() => {
-    api.get('/health/services')
-      .then(r => setServiceHealth(r.data.services))
-      .catch(() => setServiceHealth(null));
+    // Services may be asleep (Render free tier); this request also wakes them.
+    // Allow enough time for a cold start before reporting them as offline.
+    let cancelled = false;
+    api.get('/health/services', { timeout: 100000 })
+      .then(r => { if (!cancelled) setServiceHealth(r.data.services); })
+      .catch(() => { if (!cancelled) setServiceHealth(null); })
+      .finally(() => { if (!cancelled) setCheckingServices(false); });
+    return () => { cancelled = true; };
   }, []);
 
   const canProceed = () => step === 1 ? !!imageFile : true;
@@ -106,6 +112,18 @@ export default function NewAssessment() {
           <code className="font-mono text-xs bg-gray-100 px-1.5 py-0.5 rounded-lg">{deviceId}</code>
         </p>
       </div>
+
+      {/* Services waking up (cold start) */}
+      {checkingServices && (
+        <div className="flex items-start gap-3 bg-blue-50 border border-blue-200 rounded-2xl
+                        p-4 text-sm animate-scale-in">
+          <div className="w-4 h-4 mt-0.5 border-2 border-blue-400 border-t-transparent rounded-full animate-spin flex-shrink-0" />
+          <p className="text-xs text-blue-700">
+            Preparing the analysis services… On first use this can take up to a minute.
+            You can continue filling in the steps meanwhile.
+          </p>
+        </div>
+      )}
 
       {/* Service health warning */}
       {anyOffline && (

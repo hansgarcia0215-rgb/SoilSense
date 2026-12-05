@@ -6,8 +6,10 @@
  * until a dedicated admin UI is built (out of scope for prototype).
  */
 
+import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
+import api from './services/api';
 
 // Auth
 import { AuthProvider } from './context/AuthContext';
@@ -40,6 +42,13 @@ import ManageUsers       from './pages/ManageUsers';
 import Reports           from './pages/Reports';
 
 export default function App() {
+  // Wake the backend + the sleeping image-processing / fuzzy-engine services
+  // (Render free tier) as soon as the app opens, so users never need to
+  // visit the service URLs manually. Fire-and-forget; failures are ignored.
+  useEffect(() => {
+    api.get('/health/warmup', { timeout: 90000 }).catch(() => {});
+  }, []);
+
   return (
     <BrowserRouter
       future={{
